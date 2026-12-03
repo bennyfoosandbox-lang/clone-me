@@ -1,43 +1,49 @@
-# ADR-0005: Free LLM extraction on Cloudflare Workers AI
+# ADR-0005: Extraction by the client's own model
 
-- **Status:** Accepted. Benny chose strict $0 on 2026-12-03.
+- **Status:** Accepted. Benny chose strict $0 and asked for client-side extraction on 2026-12-03.
 - **Date:** 2026-12-03
+- **Supersedes:** the earlier server-side Workers AI design in this ADR (kept below as the fallback).
 
 ## Context
 
-Episodes must become typed facts (preference, taste, value, decision pattern, decision, skill) with confidence and a supporting quote, and the profile must be re-synthesized periodically. This is not latency-sensitive. Benny's constraint is **strictly $0 per month**.
+Episodes must become typed facts (preference, taste, value, decision pattern, decision, skill) with confidence and a supporting quote, and the profile must be synthesized. Benny's constraints are **strictly $0/month**, and his request: *"When I use Claude, it will be processed by Claude, likewise for OpenAI."*
 
-Workers AI includes **10,000 Neurons per day free** on the Workers Free plan. On Workers Free, usage over that limit fails with an error instead of being billed, so there is no risk of a surprise charge [1].
+The client models (Claude, GPT, Copilot's model) are frontier models Benny already pays for. They also have the full conversation in context, which the server never sees. So they are both the cheapest and the best-informed extractors available.
 
 ## Decision
 
-| Job | Model (Workers AI) | Neurons per M tokens, input / output [1] | Daily load (est.) | Neurons/day |
-|---|---|---|---|---|
-| Extraction | `@cf/openai/gpt-oss-120b` | 31,818 / 68,182 | 100k in + 25k out | ≈ 4,900 |
-| Weekly synthesis (profile, strengths, weaknesses) | `@cf/openai/gpt-oss-120b` | same | 50k in + 5k out, once a week | ≈ 1,900 on that day |
-| Embeddings | `@cf/google/embeddinggemma-2` | 154 / — | ~100k tokens | ≈ 15 |
-| Cheaper fallback for bulk import | `@cf/google/gemma-4-26b-a4b-it` | 9,091 / 27,273 | as budget allows | — |
+1. **Live extraction in the client.** `remember(facts[])` takes already-typed facts: `{type, statement, topic, confidence, quote, reason?}`. The tool's JSON schema and field descriptions act as the extraction prompt. The MCP server `instructions` say when to call it.
+2. **Synthesis in the client.** `get_profile` and `summarize_activity` return structured facts with evidence counts and sources. The calling model writes the summary, including strengths and weaknesses.
+3. **Backlog in the client.** Uploaded exports are chunked server-side (no LLM). Benny says "process my backlog" in any write-capable client, and it loops `next_import_batch` → extract → `submit_import_facts`.
+4. **Server stays LLM-free except embeddings.** It validates schema, drops excluded topics, embeds with Workers AI `embeddinggemma-2` (≈ 15 Neurons/day of the 10,000 free [1]), merges duplicates and flags contradictions.
+5. **Provenance.** `evidence.extracted_by` stores client + model (for example `claude/claude-opus-5-5`, `chatgpt/gpt-…`) so we can compare extraction quality per client.
 
-The daily estimate (50 episodes × ~2,000 tokens in, ~500 out) is **Likely**, not measured. It uses about half the free allowance. The rest is headroom for imports.
+## What this means per client
 
-**Budget guard.** The extractor tracks Neurons spent per UTC day in Postgres. It stops at 9,000 and leaves unprocessed episodes for the next day. Live capture goes first and import back-fill gets what is left.
-
-**Quality guard.** Output uses a JSON schema. Invalid or low-confidence candidates go to `proposed` for review and are never auto-approved. `capture.auto_approve_confidence` defaults to **0.9** instead of 0.8 to make up for the weaker model.
+| Client | Live extraction | Processes backlog | Notes |
+|---|---|---|---|
+| Claude | Yes | Yes, any export (including ChatGPT's) | Best fit. Free plan: one custom connector. |
+| Copilot (VS Code, agent mode) | Yes | Yes | Coding-session context, good for skills and decision patterns. |
+| ChatGPT Business / Enterprise | Yes | Yes | |
+| ChatGPT Plus / Pro | **No**, because write tools aren't allowed on these plans | No | ChatGPT conversations come in by export, and **Claude or Copilot extracts them**. So "processed by OpenAI" isn't possible for ChatGPT on a personal plan. |
 
 ## Alternatives considered
 
 | Option | Trade-off |
 |---|---|
-| Claude Haiku 5.5 via the Batch API (≈ $1–2/month) | Cleaner extraction and less review. Rejected because the constraint is strict $0. Switching later is a single config change, since the extractor sits behind a `ModelProvider` interface. |
-| Extraction inside the client's own model at capture time | Also $0, but quality varies by client and it uses up the user's chat context. Kept as an option: `remember` already accepts pre-typed `kind`. |
-| Smaller models only (gemma-4-26b, qwen3-30b-a3b) | About 3× cheaper in Neurons, but weaker at typed extraction. Used only for bulk import. |
+| Server-side, Workers AI `gpt-oss-120b` (previous design) | Consistent single extractor and works without any client, but a weaker model with no conversation context, and imports take weeks on the 10,000 Neurons/day free allowance. **Kept as fallback** behind the same `ModelProvider` interface. |
+| Server-side Claude Haiku 5.5 via the Batch API | Best consistency, but ≈ $1–2/month, which breaks the $0 constraint. |
+| Client sends raw text, server extracts | Needs a server LLM, so back to the two options above. |
 
 ## Consequences
 
-- **Import back-fill is slow.** A large export (for example ~10M tokens of ChatGPT history, **Likely** for two years of heavy use) needs roughly 300k+ Neurons. At ~5,000 spare Neurons a day, that takes weeks to fully mine. Mitigations: process newest conversations first, skip assistant-only turns, and use the gemma fallback for imports. Benny sees import progress in the review UI.
-- **More review work** than with a frontier model. Week-one metric: share of proposed facts Benny rejects. If it is over ~30%, revisit this ADR.
-- Model IDs on Workers AI change often. The model name lives in config, and extraction prompts and schema are versioned. Episodes are immutable, so everything can be re-extracted when we switch models.
+- **$0 with the strongest models available.** The cost moves to Benny's chat usage limits: each `remember` adds a few hundred tokens (Likely), and backlog runs use many messages.
+- **Inconsistency across clients** is the main new risk. Mitigations: one strict schema with definitions, a required verbatim quote, server re-validation, per-client rejection-rate tracking, and merging by embedding so the same fact from two clients becomes one node with two pieces of evidence.
+- **Capture is opportunistic.** If a model forgets to call `remember`, nothing is extracted from that conversation. `log_session` at task end and export back-fill are the safety nets.
+- **Better privacy.** No extra LLM provider sees Benny's data.
+- **Auto-approve** stays at confidence ≥ 0.9 until per-client rejection rates are known.
 
 ## Sources
 
-1. Cloudflare Docs, "Workers AI pricing" (free allocation, per-model Neuron rates) — https://developers.cloudflare.com/workers-ai/platform/pricing/
+1. Cloudflare Docs, "Workers AI pricing" (10,000 free Neurons/day; per-model rates) — https://developers.cloudflare.com/workers-ai/platform/pricing/
+2. OpenAI Help, "Connecting custom MCP servers in ChatGPT" (write tools on Business/Enterprise/Edu only; Pro read/fetch only) — https://help.openai.com/en/articles/12584461

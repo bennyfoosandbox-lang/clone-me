@@ -11,8 +11,8 @@ Benny: "User shouldn't need to decide, but we should allow configuration." Two p
 
 Combine three paths:
 
-1. **Automatic moments (default).** Server instructions tell the client's model to call `remember` on preferences, corrections and reasoned decisions, and `log_session` at task end. Benny does nothing.
-2. **Export import.** Benny uploads ChatGPT and Claude data exports; the importer turns each turn into an `episode` and the extractor mines them. Covers ChatGPT on personal plans and back-fills history.
+1. **Automatic moments (default).** Server instructions tell the client's model to extract typed facts and call `remember` on preferences, corrections and reasoned decisions, and `log_session` at task end. Benny does nothing. Extraction happens in the client (ADR-0005).
+2. **Export import.** Benny uploads ChatGPT, Claude and VS Code chat exports; the server chunks them, and a client model mines them when Benny asks it to process the backlog. Covers ChatGPT on personal plans and back-fills history.
 3. **Explicit.** "Remember that I…" works in any client.
 
 Configuration (in `settings`):
