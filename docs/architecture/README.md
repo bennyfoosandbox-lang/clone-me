@@ -8,7 +8,7 @@
 | **Scope** | Personal, single-user tool (Benny). Designed so it can later be packaged as a self-host repo or a hosted SaaS. |
 | **Related** | PRD (Product thread, in progress) · ADRs in [`adr/`](adr/) |
 
-**Decisions:** [0001 Remote MCP](adr/0001-remote-mcp-as-single-interface.md) · [0002 Cloudflare Workers](adr/0002-hosting-cloudflare-workers.md) · [0003 Postgres graph tables](adr/0003-postgres-graph-tables-over-graph-db.md) · [0004 Capture model](adr/0004-capture-model.md) · [0005 LLM extraction](adr/0005-llm-extraction.md) · [0006 Auth and privacy](adr/0006-auth-and-privacy.md)
+**Decisions:** [0001 Remote MCP](adr/0001-remote-mcp-as-single-interface.md) · [0002 Cloudflare Workers](adr/0002-hosting-cloudflare-workers.md) · [0003 Postgres graph tables](adr/0003-postgres-graph-tables-over-graph-db.md) · [0004 Capture model](adr/0004-capture-model.md) · [0005 Free LLM extraction](adr/0005-llm-extraction.md) · [0006 Auth and privacy](adr/0006-auth-and-privacy.md)
 
 Confidence labels used throughout: **Confirmed** (checked against a cited source on 2026-12-03), **Likely** (reasoned from evidence, not directly confirmed), **Uncertain** (flagged; needs a check before we rely on it).
 
@@ -84,7 +84,7 @@ Read-only `recall` / `get_profile` should still work from ChatGPT Pro, since tho
 | OAuth provider | Issues tokens to Claude, ChatGPT and VS Code. Only Benny's GitHub account may log in. | `workers-oauth-provider` (1.x, [8]) + GitHub OAuth app |
 | Importer | Parses ChatGPT `conversations.json` and Claude export files into episodes. | Worker + Supabase Storage |
 | Store | Episodes, graph, embeddings, job queue, audit log. | Postgres 15+, `pgvector` |
-| Extractor | Turns episodes into graph facts; merges duplicates; detects contradictions; weekly profile synthesis. | Worker cron + Claude API |
+| Extractor | Turns episodes into graph facts; merges duplicates; detects contradictions; weekly profile synthesis. | Worker cron + Workers AI (open models) |
 | Review UI | See, edit, approve, reject, delete what was learned; capture settings. | Static SPA served by the Worker |
 
 ---
@@ -195,20 +195,19 @@ Details in ADR-0006. Summary:
 
 ## 7. Cost estimate (personal use)
 
-Assumptions (Likely, to be replaced with real numbers after two weeks): 50 captured episodes/day, ~2,000 input + 500 output tokens per extraction call, weekly synthesis of ~50k input + 5k output tokens.
+**Constraint: strictly $0/month** (Benny's decision, 2026-12-03). Assumptions (Likely, to be replaced with real numbers after two weeks): 50 captured episodes/day, ~2,000 input + 500 output tokens per extraction call, weekly synthesis of ~50k input + 5k output tokens.
 
-| Item | Choice | Monthly cost | Confidence |
-|---|---|---|---|
-| Edge / MCP / OAuth | Cloudflare Workers Free: 100,000 requests/day [9] | $0 | Confirmed limit |
-| Database + vectors | Supabase Free: 500 MB database [10] | $0 | Confirmed limit |
-| Extraction | Claude Haiku 5.5 at $0.10 / $0.50 per M tokens, via Batch API (50% off) [11]: 3M in + 0.75M out ≈ $0.68, halved | ≈ $0.35 | Likely |
-| Weekly synthesis | Claude Sonnet 5.5 at $2 / $10 per M tokens [11]: 4 × (50k in + 5k out) | ≈ $0.60 | Likely |
-| Embeddings | Cloudflare Workers AI free daily allocation, or Postgres full-text only | $0 | **Uncertain** — free allocation not checked |
-| **Total** | | **≈ $1–2 / month** | Likely |
+| Item | Choice | Free limit | Our use (est.) | Cost |
+|---|---|---|---|---|
+| Edge / MCP / OAuth | Cloudflare Workers Free | 100,000 requests/day [9] | < 1,000/day | $0 |
+| Database + vectors | Supabase Free | 500 MB database [10] | < 200 MB in year one (Likely) | $0 |
+| Extraction + synthesis | Workers AI, `gpt-oss-120b` | 10,000 Neurons/day [15] | ≈ 4,900/day | $0 |
+| Embeddings | Workers AI, `embeddinggemma-2` | (same allowance) | ≈ 15/day | $0 |
+| **Total** | | | | **$0** |
 
-A strict **$0** option exists: run extraction on Cloudflare Workers AI's free allocation with an open model. It is cheaper but lower quality at turning conversation into clean facts. That trade-off is Benny's call (see the open question below).
+On Workers Free, going over the AI allowance fails instead of billing [15], so a $0 bill is guaranteed. The cost is that work queues up instead. The catch is **import back-fill**: mining years of exported history takes weeks at the free rate (ADR-0005).
 
----
+The upgrade path, if quality or speed disappoints: Claude Haiku 5.5 through the Batch API, about $1–2/month [11], with a single config change.
 
 ## 8. Biggest risks
 
@@ -216,7 +215,7 @@ A strict **$0** option exists: run extraction on Cloudflare Workers AI's free al
 |---|---|---|---|
 | 1 | **Clients don't call `remember` reliably.** "Automatic" depends on the model following server instructions. | High: the graph stays thin and v1's summary is shallow. | Measure capture rate in week 1. Back-fill with exports. Add `log_session` prompts in client instructions files (`CLAUDE.md`, `.github/copilot-instructions.md`). |
 | 2 | **ChatGPT can't write on personal plans** (§2). | Medium: ChatGPT activity only arrives via periodic export. | Import path. Revisit if OpenAI opens full MCP to Plus/Pro. |
-| 3 | **Free-tier limits.** Supabase free projects are paused after a period of inactivity (Likely ~1 week [12]); Workers Free has a low per-request CPU budget (Likely 10 ms [13]). | Medium | Daily use keeps the project active; a daily cron ping as backup. Keep LLM calls out of the request path (network wait does not count as CPU — Likely). Upgrade path is $5–25/month. |
+| 3 | **Free-tier limits.** Workers AI gives 10,000 Neurons/day, so imports drain slowly. Supabase free projects are paused after a period of inactivity (Likely ~1 week [12]); Workers Free has a low per-request CPU budget (Likely 10 ms [13]). | Medium | Daily use keeps the project active; a daily cron ping as backup. Keep LLM calls out of the request path (network wait does not count as CPU — Likely). Upgrade path is $5–25/month. |
 | 4 | **Wrong or over-confident inferences**, especially "weaknesses". | High trust cost. | Evidence count + quotes on every fact; weaknesses require ≥ 3 independent episodes; nothing unreviewed is labelled a weakness. |
 | 5 | **Memory poisoning across clients** (§6). | High | Data-not-instructions wrapper; review queue; imperative-statement filter. |
 | 6 | **MCP / client surfaces change fast** (VS Code is deprecating its Local harness in Feb 2027 [3]; ChatGPT moved custom MCP from Developer Mode to Plugins [5]). | Medium | Stay on the plain MCP spec (Streamable HTTP + OAuth); no client-specific features in v1. |
@@ -226,7 +225,8 @@ A strict **$0** option exists: run extraction on Cloudflare Workers AI's free al
 ## 9. Open questions for Benny
 
 1. **Which ChatGPT plan do you use?** Plus/Pro means ChatGPT capture is export-only for now; Business means live capture works.
-2. **LLM cost:** accept ≈ $1–2/month for Claude-quality extraction, or hold to strict $0 with a free open model?
+
+Resolved: LLM cost → strict $0 on Workers AI (2026-12-03, ADR-0005).
 
 ## 10. Build order (for the Engineer)
 
@@ -255,3 +255,4 @@ A strict **$0** option exists: run extraction on Cloudflare Workers AI's free al
 12. Secondary source on Supabase free-tier pausing — https://dev.to/mahdi_benrhouma_fe1c6005/supabase-free-tier-limits-in-2026-what-you-actually-get-and-when-you-will-hit-them-4mhe
 13. Secondary source measuring an MCP server against the Workers Free CPU limit — https://dev.to/301st/an-mcp-server-on-cloudflares-free-plan-measured-against-the-10-ms-cpu-limit-468b
 14. Neo4j, "AuraDB quotas and limits" (Free: 200k nodes / 400k relationships) — https://neo4j.com/docs/aura/quotas-and-limits/
+15. Cloudflare Docs, "Workers AI pricing" — https://developers.cloudflare.com/workers-ai/platform/pricing/

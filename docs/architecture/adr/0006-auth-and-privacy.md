@@ -19,7 +19,7 @@ This system holds a detailed model of one person and hands it to AI clients. It 
 - Minimum data: moments and summaries, not transcripts; raw imports deleted after extraction by default.
 - Excluded topics filter at extraction time.
 - Every fact visible, editable, deletable; `forget` from any client; full export and full wipe.
-- Secrets (Anthropic key, Supabase service key) only in Worker secrets; the database is not exposed to the browser directly.
+- Secrets (Supabase service key, GitHub OAuth secret) only in Worker secrets; the database is not exposed to the browser directly.
 - Audit log of every read and write by client.
 
 **Prompt-injection defence**
@@ -30,4 +30,4 @@ This system holds a detailed model of one person and hands it to AI clients. It 
 ## Consequences
 
 - Single-user allowlist is the only multi-tenancy blocker; adding `user_id` and RLS is the SaaS path.
-- Packaging as self-host means each user brings their own GitHub OAuth app and Anthropic key.
+- Packaging as self-host means each user brings their own GitHub OAuth app and Cloudflare + Supabase accounts.

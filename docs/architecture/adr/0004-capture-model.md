@@ -20,7 +20,7 @@ Configuration (in `settings`):
 | Setting | Values | Default |
 |---|---|---|
 | `capture.mode` | `auto` · `review` (everything waits for approval) · `off` | `auto` |
-| `capture.auto_approve_confidence` | 0–1 | 0.8 |
+| `capture.auto_approve_confidence` | 0–1 | 0.9 (see ADR-0005) |
 | `capture.clients` | per-client on/off | all on |
 | `capture.excluded_topics` | list | health, finances, third-party personal data |
 | `import.keep_raw` | bool | false |
